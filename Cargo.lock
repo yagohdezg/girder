@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "girder-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1061,6 +1061,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "hex",
+ "http-body-util",
  "lettre",
  "rand 0.10.4",
  "reqwest",
@@ -1071,6 +1072,7 @@ dependencies = [
  "sha2",
  "time",
  "tokio",
+ "tower",
  "tower_governor",
  "uuid",
 ]

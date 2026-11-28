@@ -31,3 +31,7 @@ time.workspace = true
 tokio.workspace = true
 tower_governor.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
