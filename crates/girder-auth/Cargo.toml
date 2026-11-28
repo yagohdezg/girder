@@ -1,0 +1,33 @@
+[package]
+name = "girder-auth"
+description = "Sign-in for axum + sea-orm (Postgres) APIs: passwords, email codes, Google, allowlists and cookie sessions"
+keywords = ["axum", "auth", "sea-orm", "postgres", "session"]
+categories = ["authentication", "web-programming::http-server"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+argon2.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+axum-extra.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+lettre.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio.workspace = true
+tower_governor.workspace = true
+uuid.workspace = true
