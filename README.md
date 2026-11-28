@@ -9,11 +9,11 @@ and [sea-orm](https://www.sea-ql.org/SeaORM/) with Postgres.
 
 ## Using a crate
 
-Until the crates are published to crates.io, depend on a git tag:
+Depend on it from crates.io:
 
 ```toml
 [dependencies]
-auth = { package = "girder-auth", git = "https://github.com/yagohdezg/girder", tag = "girder-auth-v0.1.0" }
+auth = { package = "girder-auth", version = "0.2" }
 ```
 
 To work on girder and an app at the same time, override it with a local checkout
@@ -61,6 +61,9 @@ Current conventions (to be made configurable):
 - the routes are expected under `/api/auth`, and the UI's sign-in page at `/login`
   (email links and Google errors point there);
 - it owns the tables `users`, `sessions`, `login_codes` and `allowed_emails`;
+- the first account created on an empty instance becomes its admin, whatever
+  the allowlist says (stored as `users.is_admin`; on upgrade, the oldest account
+  is made admin). Set an instance up before exposing it;
 - the auth routes are rate limited per client IP, read from `X-Forwarded-For` /
   `X-Real-IP` first. Behind a proxy, it must overwrite those headers.
 

@@ -29,7 +29,12 @@ where
     row.map(user_from_model).transpose()
 }
 
-pub async fn insert_user<C>(db: &C, email: &Email, password_hash: &str) -> Result<User, AuthError>
+pub async fn insert_user<C>(
+    db: &C,
+    email: &Email,
+    password_hash: &str,
+    is_admin: bool,
+) -> Result<User, AuthError>
 where
     C: ConnectionTrait,
 {
@@ -37,6 +42,7 @@ where
         id: Set(Uuid::now_v7()),
         email: Set(email.as_str().to_owned()),
         password_hash: Set(password_hash.to_owned()),
+        is_admin: Set(is_admin),
         created_at: Set(Utc::now()),
     }
     .insert(db)
@@ -255,6 +261,7 @@ fn user_from_model(model: entities::users::Model) -> Result<User, AuthError> {
         id: model.id,
         email,
         password_hash: model.password_hash,
+        is_admin: model.is_admin,
     })
 }
 
@@ -275,6 +282,45 @@ impl From<DbErr> for AuthError {
 
 /// sea-orm entities are a persistence detail, so they stay private to this
 /// module. The migrations are the source of truth for the schema.
+/// Whether any account exists yet. The first one becomes admin.
+pub async fn any_user<C>(db: &C) -> Result<bool, AuthError>
+where
+    C: ConnectionTrait,
+{
+    Ok(entities::users::Entity::find().one(db).await?.is_some())
+}
+
+/// Serialises account creation until the end of the transaction, so two
+/// sign-ups on an empty instance cannot both become the first account.
+pub async fn lock_user_creation<C>(db: &C) -> Result<(), AuthError>
+where
+    C: ConnectionTrait,
+{
+    db.execute_unprepared(&format!(
+        "SELECT pg_advisory_xact_lock({USER_CREATION_LOCK})"
+    ))
+    .await?;
+    Ok(())
+}
+
+/// An arbitrary constant identifying girder-auth's account-creation lock.
+const USER_CREATION_LOCK: i64 = 0x6769_7264_6572_0001;
+
+/// Addresses of accounts with the stored admin flag.
+pub async fn list_admin_emails<C>(db: &C) -> Result<Vec<String>, AuthError>
+where
+    C: ConnectionTrait,
+{
+    Ok(entities::users::Entity::find()
+        .filter(entities::users::Column::IsAdmin.eq(true))
+        .order_by_asc(entities::users::Column::Email)
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|user| user.email)
+        .collect())
+}
+
 pub async fn is_email_granted<C>(db: &C, email: &Email) -> Result<bool, AuthError>
 where
     C: ConnectionTrait,
@@ -365,6 +411,7 @@ mod entities {
             #[sea_orm(unique)]
             pub email: String,
             pub password_hash: String,
+            pub is_admin: bool,
             pub created_at: DateTimeUtc,
         }
 

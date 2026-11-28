@@ -39,6 +39,8 @@ pub struct User {
     pub id: Uuid,
     pub email: Email,
     pub password_hash: String,
+    /// Stored admin flag: set on the very first account of an instance.
+    pub is_admin: bool,
 }
 
 #[derive(Debug, Clone)]

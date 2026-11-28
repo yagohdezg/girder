@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::{
     AuthState,
-    domain::{AccessList, AuthError, Email, PasswordPolicy, Session},
+    domain::{AccessList, AuthError, Email, PasswordPolicy, Session, User},
     google, repo, security,
 };
 
@@ -21,7 +21,7 @@ pub async fn register(state: &AuthState, email: &str, password: &str) -> Result<
     passwords_enabled(state)?;
     let email = Email::parse(email)?;
     PasswordPolicy::validate(password)?;
-    if !is_allowed(state, &email).await? {
+    if !may_sign_in(state, &state.db, &email).await? {
         return Err(AuthError::NotAllowed);
     }
 
@@ -41,7 +41,7 @@ pub async fn register(state: &AuthState, email: &str, password: &str) -> Result<
 
     // The unique index is the real guard against concurrent registrations:
     // `insert_user` reports a violation as `EmailTaken`.
-    let user = repo::insert_user(&transaction, &email, &password_hash).await?;
+    let user = create_user(state, &transaction, &email, &password_hash).await?;
 
     let token = create_session(&transaction, user.id).await?;
     transaction.commit().await?;
@@ -73,7 +73,7 @@ pub async fn login(state: &AuthState, email: &str, password: &str) -> Result<Str
         (Some(user), true) => user,
         _ => return Err(AuthError::InvalidCredentials),
     };
-    if !is_allowed(state, &user.email).await? {
+    if !is_user_allowed(state, &user).await? {
         return Err(AuthError::NotAllowed);
     }
 
@@ -89,7 +89,7 @@ pub async fn start_email_login(state: &AuthState, email: &str) -> Result<(), Aut
         .as_ref()
         .ok_or(AuthError::NotConfigured("email"))?;
     let email = Email::parse(email)?;
-    if !is_allowed(state, &email).await? {
+    if !may_sign_in(state, &state.db, &email).await? {
         // The response stays the same (no probing), but the log says why.
         eprintln!(
             "sign-in code not sent to {}: not on the allowlist",
@@ -244,21 +244,51 @@ pub async fn finish_google_login(
 /// Signs in an address whose ownership was just proven, creating the account
 /// on first use.
 async fn sign_in_verified(state: &AuthState, email: &Email) -> Result<String, AuthError> {
-    if !is_allowed(state, email).await? {
+    if !may_sign_in(state, &state.db, email).await? {
         return Err(AuthError::NotAllowed);
     }
     let user = match repo::find_user_by_email(&state.db, email).await? {
         Some(user) => user,
-        None => match repo::insert_user(&state.db, email, NO_PASSWORD).await {
-            Ok(user) => user,
-            // Created concurrently by another sign-in: use that one.
-            Err(AuthError::EmailTaken) => repo::find_user_by_email(&state.db, email)
-                .await?
-                .ok_or_else(|| AuthError::Internal("user vanished".into()))?,
-            Err(error) => return Err(error),
-        },
+        None => {
+            let transaction = state.db.begin().await?;
+            match create_user(state, &transaction, email, NO_PASSWORD).await {
+                Ok(user) => {
+                    transaction.commit().await?;
+                    user
+                }
+                // Created concurrently by another sign-in: use that one.
+                Err(AuthError::EmailTaken) => {
+                    drop(transaction);
+                    repo::find_user_by_email(&state.db, email)
+                        .await?
+                        .ok_or_else(|| AuthError::Internal("user vanished".into()))?
+                }
+                Err(error) => return Err(error),
+            }
+        }
     };
     create_session(&state.db, user.id).await
+}
+
+/// Creates an account inside `transaction`. The very first account of the
+/// instance becomes its admin and needs no allowlist entry; account creation
+/// is serialised so only one sign-up can be first, and the others are checked
+/// against the allowlist again once the first exists.
+async fn create_user<C>(
+    state: &AuthState,
+    transaction: &C,
+    email: &Email,
+    password_hash: &str,
+) -> Result<User, AuthError>
+where
+    C: ConnectionTrait,
+{
+    repo::lock_user_creation(transaction).await?;
+    let first = !repo::any_user(transaction).await?;
+    if !first && !may_sign_in(state, transaction, email).await? {
+        return Err(AuthError::NotAllowed);
+    }
+    repo::insert_user(transaction, email, password_hash, first).await
 }
 
 pub async fn logout(db: &DatabaseConnection, session_id: Uuid) -> Result<(), AuthError> {
@@ -279,31 +309,52 @@ pub async fn authenticate(state: &AuthState, presented_token: &str) -> Result<Se
     let user = repo::find_user_by_id(&state.db, session.user_id)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    if !is_allowed(state, &user.email).await? {
+    if !is_user_allowed(state, &user).await? {
         return Err(AuthError::Unauthorized);
     }
 
     Ok(session)
 }
 
-/// Allowed by the server configuration (admins included), or granted by an
-/// admin in the UI.
-async fn is_allowed(state: &AuthState, email: &Email) -> Result<bool, AuthError> {
-    Ok(state.settings.policy.allows(email) || repo::is_email_granted(&state.db, email).await?)
+/// An existing account may sign in when it is a stored admin, allowed by the
+/// server configuration, or granted by an admin in the UI.
+async fn is_user_allowed(state: &AuthState, user: &User) -> Result<bool, AuthError> {
+    Ok(user.is_admin
+        || state.settings.policy.allows(&user.email)
+        || repo::is_email_granted(&state.db, &user.email).await?)
+}
+
+/// Whether `email` may sign in, with or without an account yet. On an empty
+/// instance anyone may: the first account becomes the admin.
+async fn may_sign_in<C>(state: &AuthState, db: &C, email: &Email) -> Result<bool, AuthError>
+where
+    C: ConnectionTrait,
+{
+    if state.settings.policy.allows(email) || repo::is_email_granted(db, email).await? {
+        return Ok(true);
+    }
+    if let Some(user) = repo::find_user_by_email(db, email).await? {
+        return Ok(user.is_admin);
+    }
+    Ok(!repo::any_user(db).await?)
+}
+
+fn user_is_admin(state: &AuthState, user: &User) -> bool {
+    user.is_admin || state.settings.policy.is_admin(&user.email)
 }
 
 pub async fn is_admin(state: &AuthState, user_id: Uuid) -> Result<bool, AuthError> {
     let user = repo::find_user_by_id(&state.db, user_id)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    Ok(state.settings.policy.is_admin(&user.email))
+    Ok(user_is_admin(state, &user))
 }
 
 async fn require_admin(state: &AuthState, user_id: Uuid) -> Result<Email, AuthError> {
     let user = repo::find_user_by_id(&state.db, user_id)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    if state.settings.policy.is_admin(&user.email) {
+    if user_is_admin(state, &user) {
         Ok(user.email)
     } else {
         Err(AuthError::AdminOnly)
@@ -313,8 +364,12 @@ async fn require_admin(state: &AuthState, user_id: Uuid) -> Result<Email, AuthEr
 pub async fn access_list(state: &AuthState, user_id: Uuid) -> Result<AccessList, AuthError> {
     require_admin(state, user_id).await?;
     let policy = &state.settings.policy;
+    let mut admins = policy.admins();
+    admins.extend(repo::list_admin_emails(&state.db).await?);
+    admins.sort();
+    admins.dedup();
     Ok(AccessList {
-        admins: policy.admins(),
+        admins,
         configured_emails: policy.emails(),
         configured_domains: policy.domains(),
         granted: repo::list_granted(&state.db).await?,

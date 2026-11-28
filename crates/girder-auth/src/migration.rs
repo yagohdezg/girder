@@ -19,7 +19,7 @@ use sea_orm_migration::prelude::*;
 
 /// Every migration of this crate, oldest first.
 pub fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(CreateTables)]
+    vec![Box::new(CreateTables), Box::new(AddUserAdmin)]
 }
 
 /// The column definitions are written out instead of being derived from the
@@ -194,12 +194,61 @@ impl MigrationTrait for CreateTables {
     }
 }
 
+/// The first account of an instance is its admin, stored on the user. On an
+/// instance that already has accounts, the oldest one becomes admin.
+struct AddUserAdmin;
+
+impl MigrationName for AddUserAdmin {
+    fn name(&self) -> &str {
+        "girder_auth_m20261128_000002_add_user_admin"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AddUserAdmin {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Users::Table)
+                    .add_column(
+                        ColumnDef::new(Users::IsAdmin)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "UPDATE users SET is_admin = true \
+                 WHERE id = (SELECT id FROM users ORDER BY created_at, id LIMIT 1)",
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(Users::Table)
+                    .drop_column(Users::IsAdmin)
+                    .to_owned(),
+            )
+            .await
+    }
+}
+
 #[derive(DeriveIden)]
 enum Users {
     Table,
     Id,
     Email,
     PasswordHash,
+    IsAdmin,
     CreatedAt,
 }
 
